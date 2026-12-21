@@ -9,6 +9,9 @@ build/
 *.o
 *.obj
 
+# Runtime logs written by scripts/run_local.sh
+logs/
+
 # IDE
 .vscode/
 .idea/

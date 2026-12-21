@@ -15,13 +15,19 @@ def build_client(buffer: TelemetryBuffer) -> mqtt.Client:
     client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
 
     def on_connect(client, userdata, flags, reason_code, properties=None):
+        logger.info("Connected to MQTT broker (%s), subscribing to %s", reason_code, TOPIC)
         client.subscribe(TOPIC, qos=1)
 
     def on_message(client, userdata, msg):
         try:
             reading = TelemetryReading.model_validate_json(msg.payload)
         except ValidationError as exc:
-            logger.warning("Dropping invalid telemetry payload: %s", exc)
+            # Keep it on one line so log analysis can count it.
+            logger.warning(
+                "Dropping invalid telemetry payload (%d invalid fields): %r",
+                exc.error_count(),
+                msg.payload[:200],
+            )
             return
         buffer.add(reading)
 

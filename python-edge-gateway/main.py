@@ -1,8 +1,16 @@
+import logging
+
 from fastapi import FastAPI, Query, status
 
 import mqtt_consumer
 from models import HealthStatus, TelemetryReading
 from storage import TelemetryBuffer
+
+# One line per log record, with time and level, so logs are easy to grep.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 
 app = FastAPI(title="Industrial IoT Edge Gateway")
 buffer = TelemetryBuffer()

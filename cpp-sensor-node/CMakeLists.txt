@@ -13,11 +13,13 @@ add_compile_options(-Wall -Wextra -Wpedantic)
 find_package(PahoMqttCpp REQUIRED)
 find_package(Threads REQUIRED)
 
-# Hardware abstraction layer + Sensor, without any networking.
-# Shared by the program and the unit tests (like a small .jar both use).
+# Hardware abstraction layer, Sensor and the power-saving sampler, without
+# any networking. Shared by the program, the tests and the benchmark
+# (like a small .jar they all use).
 add_library(sensor_core STATIC
     src/Sensor.cpp
     src/hal/SimulatedSensorDriver.cpp
+    src/power/AdaptiveSampler.cpp
 )
 target_include_directories(sensor_core PUBLIC src)
 
@@ -33,3 +35,7 @@ enable_testing()
 add_executable(hal_tests tests/test_hal.cpp)
 target_link_libraries(hal_tests PRIVATE sensor_core)
 add_test(NAME hal_tests COMMAND hal_tests)
+
+# Fixed vs adaptive sampling on one simulated hour (run: ./build/power_benchmark)
+add_executable(power_benchmark tools/power_benchmark.cpp)
+target_link_libraries(power_benchmark PRIVATE sensor_core)

@@ -1,12 +1,16 @@
 #include "hal/SimulatedSensorDriver.h"
 
+#include <algorithm>
+
 #include "hal/Register.h"
 
-SimulatedSensorDriver::SimulatedSensorDriver(double minValue, double maxValue, double faultRate)
+SimulatedSensorDriver::SimulatedSensorDriver(double minValue, double maxValue, double faultRate,
+                                             unsigned seed)
     : minValue_(minValue),
       maxValue_(maxValue),
-      rng_(std::random_device{}()),
-      fault_(faultRate) {}
+      rng_(seed),
+      fault_(faultRate),
+      level_(std::uniform_real_distribution<double>(500.0, 3500.0)(rng_)) {}
 
 bool SimulatedSensorDriver::init() {
     statusReg_ = 0;  // reset: all flags off
@@ -14,8 +18,23 @@ bool SimulatedSensorDriver::init() {
     return true;
 }
 
+void SimulatedSensorDriver::setLowPower(bool enabled) {
+    if (enabled) {
+        reg::setBit(statusReg_, reg::kLowPower);
+    } else {
+        reg::clearBit(statusReg_, reg::kLowPower);
+    }
+}
+
 void SimulatedSensorDriver::simulateConversion() {
-    const auto raw = static_cast<std::uint16_t>(adc_(rng_));
+    // Move the simulated physical value: slow drift, sometimes a jump.
+    level_ += drift_(rng_);
+    if (jump_(rng_)) {
+        level_ += jumpSize_(rng_);
+    }
+    level_ = std::clamp(level_, 0.0, static_cast<double>(kAdcMax));
+
+    const auto raw = static_cast<std::uint16_t>(level_);
     // Split the 12-bit value into two bytes, most significant byte first.
     dataMsb_ = static_cast<std::uint8_t>(raw >> 8);    // upper bits
     dataLsb_ = static_cast<std::uint8_t>(raw & 0xFF);  // lower 8 bits

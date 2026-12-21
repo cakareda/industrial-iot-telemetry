@@ -24,6 +24,10 @@ public:
     // Returns an empty optional if the read failed.
     virtual std::optional<double> read() = 0;
 
+    // Puts the device into (or takes it out of) its low-power mode.
+    // On a real chip this writes a power-control register.
+    virtual void setLowPower(bool enabled) = 0;
+
     // Current content of the device's 8-bit status register (see Register.h).
     virtual std::uint8_t status() const = 0;
 };

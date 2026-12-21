@@ -36,7 +36,10 @@ public:
     // Returns an empty optional if the driver could not read a value.
     std::optional<Reading> read();
 
+    void setLowPower(bool enabled) { driver_->setLowPower(enabled); }
+
     const std::string& id() const { return id_; }
+    SensorType type() const { return type_; }
     std::uint8_t driverStatus() const { return driver_->status(); }
 
 private:

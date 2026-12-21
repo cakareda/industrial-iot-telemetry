@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -12,15 +13,26 @@
 #include "Network.h"
 #include "Sensor.h"
 #include "hal/SimulatedSensorDriver.h"
+#include "power/AdaptiveSampler.h"
 
 namespace {
+using Ms = std::chrono::milliseconds;
+
 // Physical ranges of the simulated sensors.
 constexpr double kTempMin = 18.0;
 constexpr double kTempMax = 95.0;
 constexpr double kPressureMin = 0.8;
 constexpr double kPressureMax = 12.5;
 
+// Changes smaller than this are not worth a message.
+constexpr double kTempDeadband = 0.5;       // degrees C
+constexpr double kPressureDeadband = 0.05;  // bar
+
+// Fixed-rate mode, as before the energy optimisation.
+constexpr Ms kFixedInterval{2000};
+
 std::atomic<bool> g_running{true};
+std::mutex g_coutMutex;  // so that lines from different threads don't mix
 
 void handleSignal(int) {
     g_running = false;
@@ -45,6 +57,12 @@ double faultRateFromEnv() {
     }
 }
 
+// POWER_MODE=fixed publishes every 2 s like before; anything else is adaptive.
+bool adaptiveModeFromEnv() {
+    const char* env = std::getenv("POWER_MODE");
+    return env == nullptr || std::string(env) != "fixed";
+}
+
 // The only place that knows which driver each sensor uses.
 // Swapping in a real driver later means changing only this function.
 Sensor makeSensor(const std::string& id, SensorType type, double faultRate) {
@@ -55,23 +73,62 @@ Sensor makeSensor(const std::string& id, SensorType type, double faultRate) {
     return Sensor(id, type, std::move(driver));
 }
 
-void sensorLoop(Sensor sensor, const std::string& brokerUrl) {
+AdaptiveSampler::Config samplingConfigFor(SensorType type, bool adaptive) {
+    if (!adaptive) {
+        return AdaptiveSampler::fixedRate(kFixedInterval);
+    }
+    AdaptiveSampler::Config config{};
+    config.deadband = type == SensorType::Temperature ? kTempDeadband : kPressureDeadband;
+    return config;  // default intervals: 1 s .. 16 s, heartbeat every 60 s
+}
+
+Ms nowMs() {
+    return std::chrono::duration_cast<Ms>(std::chrono::steady_clock::now().time_since_epoch());
+}
+
+// Sleeps in small steps, so that Ctrl+C / SIGTERM is handled quickly even
+// during a long low-power interval.
+void sleepFor(Ms duration) {
+    const auto end = nowMs() + duration;
+    while (g_running && nowMs() < end) {
+        std::this_thread::sleep_for(std::min(Ms{100}, end - nowMs()));
+    }
+}
+
+void sensorLoop(Sensor sensor, const std::string& brokerUrl, bool adaptive) {
     if (!sensor.init()) {
         std::cerr << "Sensor " << sensor.id() << ": init failed" << std::endl;
         return;
     }
 
+    AdaptiveSampler sampler(samplingConfigFor(sensor.type(), adaptive));
     NetworkClient client(brokerUrl, "sensor-node-" + sensor.id());
+    long readFailures = 0;
+
     while (g_running) {
+        Ms wait = kFixedInterval;
         if (const auto reading = sensor.read()) {
-            client.sendReading(*reading);
+            const auto decision = sampler.onSample(reading->value, nowMs());
+            if (decision.publish) {
+                client.sendReading(*reading);
+            }
+            sensor.setLowPower(decision.lowPower);
+            wait = decision.nextInterval;
         } else {
+            ++readFailures;
             // "+" prints the uint8_t as a number instead of as a character.
             std::cerr << "Sensor " << sensor.id() << ": read failed, status register=0x"
                       << std::hex << +sensor.driverStatus() << std::dec << std::endl;
         }
-        std::this_thread::sleep_for(std::chrono::seconds(2));
+        sleepFor(wait);
     }
+
+    // Summary, useful to compare POWER_MODE=fixed and adaptive.
+    const auto& stats = sampler.stats();
+    std::lock_guard<std::mutex> lock(g_coutMutex);  // unlocked automatically (RAII)
+    std::cout << "Sensor " << sensor.id() << ": " << stats.samples << " samples, "
+              << stats.published << " published, " << readFailures << " read failures"
+              << std::endl;
 }
 }  // namespace
 
@@ -81,8 +138,10 @@ int main() {
 
     const std::string brokerUrl = brokerUrlFromEnv();
     const double faultRate = faultRateFromEnv();
-    std::cout << "Sensor node starting, publishing to " << brokerUrl
-              << " (simulated fault rate " << faultRate << ")" << std::endl;
+    const bool adaptive = adaptiveModeFromEnv();
+    std::cout << "Sensor node starting, publishing to " << brokerUrl << " (power mode "
+              << (adaptive ? "adaptive" : "fixed") << ", simulated fault rate " << faultRate
+              << ")" << std::endl;
 
     std::vector<Sensor> sensors;
     sensors.push_back(makeSensor("temp-01", SensorType::Temperature, faultRate));
@@ -93,7 +152,7 @@ int main() {
     threads.reserve(sensors.size());
     for (auto& sensor : sensors) {
         // A Sensor owns a unique_ptr, so it cannot be copied: it is moved into its thread.
-        threads.emplace_back(sensorLoop, std::move(sensor), std::cref(brokerUrl));
+        threads.emplace_back(sensorLoop, std::move(sensor), std::cref(brokerUrl), adaptive);
     }
 
     for (auto& t : threads) {

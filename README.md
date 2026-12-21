@@ -24,14 +24,29 @@ than just a single-language demo.
 ## 🏗️ Architecture & Features
 
 ### 1. C++ Sensor Node (`cpp-sensor-node/`)
-- **Object-oriented design** — a `Sensor` class models each simulated device
-  (temperature/pressure), with its own random number generator so it can run
-  safely on its own thread.
+- **Hardware abstraction layer** (`src/hal/`) — sensors talk to hardware only
+  through the `ISensorDriver` interface (pure virtual class). The current
+  `SimulatedSensorDriver` models a real sensor chip:
+  - an 8-bit `volatile` **status register** (`READY`, `DATA_READY`, `ERROR`
+    bits) handled with set/clear/toggle/test bit helpers (`Register.h`);
+  - a **12-bit ADC** whose raw value is stored in two **big-endian** data
+    registers and scaled to physical units;
+  - optional fault injection (`SENSOR_FAULT_RATE=0.2`) to exercise error handling.
+- **Dependency injection** — `Sensor` receives its driver as a
+  `std::unique_ptr<ISensorDriver>` (single owner, freed automatically: RAII),
+  so a real I2C/SPI driver can replace the simulated one without touching
+  `Sensor`, and tests can use a fake driver.
 - **Multithreading** — one `std::thread` per sensor, simulating several
-  independent machines reporting concurrently.
+  independent machines reporting concurrently; a `std::atomic<bool>` set by
+  the `SIGINT`/`SIGTERM` handler stops them cleanly.
 - **Networking** — payloads are serialized to JSON and published to an MQTT
-  broker using **Paho MQTT C++** (`paho-mqttpp3`).
-- Built with **CMake** and standard C++17.
+  broker using **Paho MQTT C++** (`paho-mqttpp3`), QoS 1.
+- **Unit tests** (`tests/test_hal.cpp`, run with `ctest`) for the bit helpers,
+  byte order, the simulated driver and `Sensor` with a fake driver.
+- Built with **CMake** and standard C++17, with `-Wall -Wextra -Wpedantic`.
+
+> The data is simulated: no physical sensor is connected yet. The HAL is the
+> point where a real driver (e.g. I2C via `/dev/i2c-1`) would plug in.
 
 ### 2. Python Edge Gateway (`python-edge-gateway/`)
 - **Asynchronous API** built with **FastAPI** and `uvicorn`.
@@ -109,6 +124,14 @@ node waits until the gateway's health check passes, then starts publishing.
 | POST   | `/api/v1/telemetry`     | Manual/debug injection of one reading (sensor nodes publish over MQTT) |
 
 ## ✅ Testing
+**C++ (HAL and Sensor):**
+```bash
+cd cpp-sensor-node
+cmake -B build && cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+**Python (gateway):**
 ```bash
 cd python-edge-gateway
 pytest

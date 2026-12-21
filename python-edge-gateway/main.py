@@ -1,10 +1,24 @@
 from fastapi import FastAPI, Query, status
 
+import mqtt_consumer
 from models import HealthStatus, TelemetryReading
 from storage import TelemetryBuffer
 
 app = FastAPI(title="Industrial IoT Edge Gateway")
 buffer = TelemetryBuffer()
+
+
+@app.on_event("startup")
+async def on_startup() -> None:
+    app.state.mqtt_client = mqtt_consumer.start(buffer)
+
+
+@app.on_event("shutdown")
+async def on_shutdown() -> None:
+    client = getattr(app.state, "mqtt_client", None)
+    if client is not None:
+        client.loop_stop()
+        client.disconnect()
 
 
 @app.get("/health", response_model=HealthStatus)
@@ -18,6 +32,7 @@ async def health() -> HealthStatus:
     status_code=status.HTTP_201_CREATED,
 )
 async def ingest_telemetry(reading: TelemetryReading) -> TelemetryReading:
+    """Manual/debug ingestion endpoint; sensor nodes publish over MQTT."""
     buffer.add(reading)
     return reading
 

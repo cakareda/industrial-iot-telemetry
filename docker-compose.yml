@@ -1,8 +1,20 @@
 services:
+  broker:
+    image: eclipse-mosquitto:2
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+
   gateway:
     build: ./python-edge-gateway
     ports:
       - "8000:8000"
+    depends_on:
+      - broker
+    environment:
+      MQTT_BROKER_HOST: broker
+      MQTT_BROKER_PORT: "1883"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 5s
@@ -12,7 +24,9 @@ services:
   sensor-node:
     build: ./cpp-sensor-node
     depends_on:
+      broker:
+        condition: service_started
       gateway:
         condition: service_healthy
     environment:
-      GATEWAY_URL: http://gateway:8000/api/v1/telemetry
+      MQTT_BROKER_URL: tcp://broker:1883

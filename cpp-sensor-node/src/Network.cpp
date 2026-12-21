@@ -1,11 +1,26 @@
 #include "Network.h"
 
-#include <curl/curl.h>
-
+#include <chrono>
 #include <iostream>
 #include <sstream>
 
-NetworkClient::NetworkClient(std::string gatewayUrl) : gatewayUrl_(std::move(gatewayUrl)) {}
+namespace {
+constexpr int kQos = 1;
+constexpr int kTimeoutSec = 5;
+}  // namespace
+
+NetworkClient::NetworkClient(const std::string& brokerUrl, const std::string& clientId)
+    : client_(brokerUrl, clientId), topic_("telemetry/readings") {
+    mqtt::connect_options connOpts;
+    connOpts.set_clean_session(true);
+    connOpts.set_connect_timeout(std::chrono::seconds(kTimeoutSec));
+
+    try {
+        client_.connect(connOpts)->wait();
+    } catch (const mqtt::exception& e) {
+        std::cerr << "MQTT connect failed: " << e.what() << std::endl;
+    }
+}
 
 std::string NetworkClient::toJson(const Reading& reading) {
     std::ostringstream oss;
@@ -19,40 +34,20 @@ std::string NetworkClient::toJson(const Reading& reading) {
 }
 
 bool NetworkClient::sendReading(const Reading& reading) {
-    CURL* curl = curl_easy_init();
-    if (!curl) {
-        std::cerr << "Failed to initialize curl handle" << std::endl;
+    if (!client_.is_connected()) {
+        std::cerr << "MQTT client not connected, dropping reading" << std::endl;
         return false;
     }
 
     const std::string payload = toJson(reading);
 
-    struct curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, "Content-Type: application/json");
-
-    curl_easy_setopt(curl, CURLOPT_URL, gatewayUrl_.c_str());
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(payload.size()));
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 5000L);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-
-    const CURLcode res = curl_easy_perform(curl);
-    bool success = false;
-
-    if (res != CURLE_OK) {
-        std::cerr << "curl_easy_perform() failed: " << curl_easy_strerror(res) << std::endl;
-    } else {
-        long httpCode = 0;
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
-        success = httpCode >= 200 && httpCode < 300;
-        if (!success) {
-            std::cerr << "Gateway responded with HTTP " << httpCode << std::endl;
-        }
+    try {
+        auto msg = mqtt::make_message(topic_, payload);
+        msg->set_qos(kQos);
+        client_.publish(msg)->wait_for(std::chrono::seconds(kTimeoutSec));
+        return true;
+    } catch (const mqtt::exception& e) {
+        std::cerr << "MQTT publish failed: " << e.what() << std::endl;
+        return false;
     }
-
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
-    return success;
 }

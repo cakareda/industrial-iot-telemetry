@@ -12,3 +12,6 @@ build/
 # IDE
 .vscode/
 .idea/
+
+# Personal notes (not for the public repo)
+YAPILACAKLAR.md

@@ -1,0 +1,53 @@
+# systemd unit for the Python edge gateway (FastAPI + MQTT subscriber).
+# Installed to /etc/systemd/system/ by deploy/install.sh.
+
+[Unit]
+Description=Industrial IoT edge gateway (FastAPI, MQTT subscriber)
+Documentation=https://github.com/cakareda/industrial-iot-telemetry
+# Start after the network and the local broker. "Wants" (not "Requires"):
+# the gateway keeps running even if the broker is restarted.
+After=network-online.target mosquitto.service
+Wants=network-online.target mosquitto.service
+
+[Service]
+Type=simple
+# Run as a dedicated, unprivileged user, never as root.
+User=iot-telemetry
+Group=iot-telemetry
+WorkingDirectory=/opt/iot-telemetry/gateway
+
+# Configuration through environment variables (same ones Docker Compose uses).
+Environment=MQTT_BROKER_HOST=localhost
+Environment=MQTT_BROKER_PORT=1883
+# The code folder is read-only for the service, so don't try to write .pyc files.
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/iot-telemetry/gateway/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
+
+# Restart policy: if the process crashes, start it again after 2 seconds.
+Restart=on-failure
+RestartSec=2
+
+# --- Isolation / hardening -------------------------------------------------
+# (systemd only allows comments on their own line, not after a value)
+# Can never gain more rights (no sudo, no setuid programs).
+NoNewPrivileges=yes
+# The whole file system is read-only for the service.
+ProtectSystem=strict
+# /home and /root are invisible.
+ProtectHome=yes
+# Own private /tmp, not shared with other services.
+PrivateTmp=yes
+# No access to hardware devices in /dev.
+PrivateDevices=yes
+# Cannot change kernel settings, load kernel modules or touch cgroups.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# Only normal network sockets.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# --- Resource limits ---------------------------------------------------------
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

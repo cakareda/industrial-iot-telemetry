@@ -117,6 +117,50 @@ Tests cover the `/health` endpoint, telemetry ingestion and validation
 (invalid sensor types are rejected with `422`), ordering and the `limit`
 parameter.
 
+## 🧰 Helper scripts (`scripts/`)
+| Script | What it does | Exit code |
+|---|---|---|
+| `run_local.sh` | Checks/starts the broker, sets up the venv, builds the C++ node, starts gateway + node; `Ctrl+C` stops both cleanly | non-zero on failure |
+| `health_check.sh` | Checks broker, gateway `/health` and that telemetry is arriving | `0` healthy, `1` failed |
+| `analyze_logs.sh` | Counts problem lines in `logs/*.log` and lists the most frequent ones | `0` no errors, `1` errors |
+
+## 📦 Deployment with systemd (`deploy/`)
+On a Linux device the two services are managed by **systemd**, the same way
+the Mosquitto broker is:
+
+```bash
+sudo ./deploy/install.sh                  # install / update and start
+systemctl status iot-gateway iot-sensor-node
+journalctl -u iot-sensor-node -f          # follow the logs
+sudo ./deploy/install.sh --uninstall      # remove everything
+```
+
+- Programs are installed to `/opt/iot-telemetry` and run as a dedicated
+  system user `iot-telemetry` (no login, no home, not root).
+- **Restart policy:** the sensor node uses `Restart=always`, the gateway
+  `Restart=on-failure`; both come back 2 s after a crash.
+- **Clean stop:** `systemctl stop` sends `SIGTERM`; the C++ node catches it and
+  stops its threads before exiting.
+- **Configuration** is passed with `Environment=` (the same variables Docker
+  Compose uses), so the code is identical in every environment.
+
+### Why isolate services?
+Each service only gets what it needs, so a bug or a compromise in one of them
+cannot damage the others or the device:
+
+| Mechanism | systemd unit (`deploy/*.service`) | Docker Compose |
+|---|---|---|
+| Unprivileged user | `User=iot-telemetry`, `NoNewPrivileges=yes` | `USER` in the Dockerfile (not set yet in this repo's images) |
+| File system | `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes` | separate container file system |
+| Hardware access | `PrivateDevices=yes` (a real driver would get only its device, e.g. `/dev/i2c-1`) | `devices:` must be granted explicitly |
+| Resources | `MemoryMax=64M`, `CPUQuota=25%` | `mem_limit`, `cpus` |
+| Restart | `Restart=always` | `restart: always` |
+
+Both use the same Linux kernel features (cgroups and namespaces).
+systemd is lighter and is what usually runs on an embedded Linux image;
+containers add their own file system and dependencies, which makes updates
+reproducible and keeps services from conflicting with each other.
+
 ## 🗺️ Roadmap
 - [x] Replace raw HTTP with **MQTT** for a proper pub/sub, event-driven flow.
 - [ ] Add a small **Qt** desktop dashboard that subscribes to live readings.

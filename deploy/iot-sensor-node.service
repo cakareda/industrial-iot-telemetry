@@ -1,0 +1,43 @@
+# systemd unit for the C++ sensor node (MQTT publisher).
+# Installed to /etc/systemd/system/ by deploy/install.sh.
+
+[Unit]
+Description=Industrial IoT simulated sensor node (C++, MQTT publisher)
+Documentation=https://github.com/cakareda/industrial-iot-telemetry
+# The node only needs the broker, not the gateway: MQTT decouples them.
+After=network-online.target mosquitto.service
+Wants=network-online.target mosquitto.service
+
+[Service]
+Type=simple
+User=iot-telemetry
+Group=iot-telemetry
+Environment=MQTT_BROKER_URL=tcp://localhost:1883
+ExecStart=/opt/iot-telemetry/bin/sensor_node
+
+# A field device should always come back, whatever the reason it stopped.
+Restart=always
+RestartSec=2
+# On "systemctl stop" systemd sends SIGTERM; the node handles it and stops
+# its threads cleanly. If it takes longer than 10 s, systemd sends SIGKILL.
+TimeoutStopSec=10
+
+# --- Isolation / hardening (see iot-gateway.service for what each line does)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# On a real device the driver would get access to its own device only,
+# e.g. DeviceAllow=/dev/i2c-1 rw
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# --- Resource limits (embedded devices have little RAM and CPU) ------------
+MemoryMax=64M
+CPUQuota=25%
+
+[Install]
+WantedBy=multi-user.target

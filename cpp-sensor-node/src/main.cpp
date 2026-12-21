@@ -3,13 +3,15 @@
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <iomanip>
 #include <iostream>
 #include <memory>
-#include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "Log.h"
 #include "Network.h"
 #include "Sensor.h"
 #include "hal/SimulatedSensorDriver.h"
@@ -32,7 +34,6 @@ constexpr double kPressureDeadband = 0.05;  // bar
 constexpr Ms kFixedInterval{2000};
 
 std::atomic<bool> g_running{true};
-std::mutex g_coutMutex;  // so that lines from different threads don't mix
 
 void handleSignal(int) {
     g_running = false;
@@ -52,7 +53,7 @@ double faultRateFromEnv() {
     try {
         return std::clamp(std::stod(env), 0.0, 1.0);
     } catch (const std::exception&) {
-        std::cerr << "Ignoring invalid SENSOR_FAULT_RATE: " << env << std::endl;
+        logLine(std::cerr, "Ignoring invalid SENSOR_FAULT_RATE: ", env);
         return 0.0;
     }
 }
@@ -95,14 +96,24 @@ void sleepFor(Ms duration) {
     }
 }
 
+// "0x05" for the status register (the "+" turns the uint8_t into a number,
+// otherwise it would be printed as a character).
+std::string toHex(std::uint8_t value) {
+    std::ostringstream oss;
+    oss << "0x" << std::hex << std::setw(2) << std::setfill('0') << +value;
+    return oss.str();
+}
+
 void sensorLoop(Sensor sensor, const std::string& brokerUrl, bool adaptive) {
     if (!sensor.init()) {
-        std::cerr << "Sensor " << sensor.id() << ": init failed" << std::endl;
+        logLine(std::cerr, "Sensor ", sensor.id(), ": init failed");
         return;
     }
 
     AdaptiveSampler sampler(samplingConfigFor(sensor.type(), adaptive));
     NetworkClient client(brokerUrl, "sensor-node-" + sensor.id());
+    long sent = 0;
+    long dropped = 0;
     long readFailures = 0;
 
     while (g_running) {
@@ -110,25 +121,25 @@ void sensorLoop(Sensor sensor, const std::string& brokerUrl, bool adaptive) {
         if (const auto reading = sensor.read()) {
             const auto decision = sampler.onSample(reading->value, nowMs());
             if (decision.publish) {
-                client.sendReading(*reading);
+                if (client.sendReading(*reading)) {
+                    ++sent;
+                } else {
+                    ++dropped;  // no broker connection or no acknowledgement
+                }
             }
             sensor.setLowPower(decision.lowPower);
             wait = decision.nextInterval;
         } else {
             ++readFailures;
-            // "+" prints the uint8_t as a number instead of as a character.
-            std::cerr << "Sensor " << sensor.id() << ": read failed, status register=0x"
-                      << std::hex << +sensor.driverStatus() << std::dec << std::endl;
+            logLine(std::cerr, "Sensor ", sensor.id(), ": read failed, status register=",
+                    toHex(sensor.driverStatus()));
         }
         sleepFor(wait);
     }
 
     // Summary, useful to compare POWER_MODE=fixed and adaptive.
-    const auto& stats = sampler.stats();
-    std::lock_guard<std::mutex> lock(g_coutMutex);  // unlocked automatically (RAII)
-    std::cout << "Sensor " << sensor.id() << ": " << stats.samples << " samples, "
-              << stats.published << " published, " << readFailures << " read failures"
-              << std::endl;
+    logLine(std::cout, "Sensor ", sensor.id(), ": ", sampler.stats().samples, " samples, ",
+            sent, " sent, ", dropped, " dropped, ", readFailures, " read failures");
 }
 }  // namespace
 
@@ -139,9 +150,8 @@ int main() {
     const std::string brokerUrl = brokerUrlFromEnv();
     const double faultRate = faultRateFromEnv();
     const bool adaptive = adaptiveModeFromEnv();
-    std::cout << "Sensor node starting, publishing to " << brokerUrl << " (power mode "
-              << (adaptive ? "adaptive" : "fixed") << ", simulated fault rate " << faultRate
-              << ")" << std::endl;
+    logLine(std::cout, "Sensor node starting, publishing to ", brokerUrl, " (power mode ",
+            adaptive ? "adaptive" : "fixed", ", simulated fault rate ", faultRate, ")");
 
     std::vector<Sensor> sensors;
     sensors.push_back(makeSensor("temp-01", SensorType::Temperature, faultRate));
@@ -159,6 +169,6 @@ int main() {
         t.join();
     }
 
-    std::cout << "Sensor node stopped." << std::endl;
+    logLine(std::cout, "Sensor node stopped.");
     return 0;
 }

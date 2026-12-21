@@ -31,19 +31,25 @@ def build_client(buffer: TelemetryBuffer) -> mqtt.Client:
             return
         buffer.add(reading)
 
+    def on_disconnect(client, userdata, flags, reason_code, properties=None):
+        logger.warning("Disconnected from MQTT broker (%s), paho will reconnect", reason_code)
+
     client.on_connect = on_connect
     client.on_message = on_message
+    client.on_disconnect = on_disconnect
+    # Wait 1 s before the first reconnect attempt, doubling up to 30 s.
+    client.reconnect_delay_set(min_delay=1, max_delay=30)
     return client
 
 
-def start(buffer: TelemetryBuffer) -> mqtt.Client | None:
+def start(buffer: TelemetryBuffer) -> mqtt.Client:
     host = os.environ.get("MQTT_BROKER_HOST", "localhost")
     port = int(os.environ.get("MQTT_BROKER_PORT", "1883"))
     client = build_client(buffer)
-    try:
-        client.connect(host, port)
-    except OSError as exc:
-        logger.warning("Could not connect to MQTT broker %s:%s (%s)", host, port, exc)
-        return None
+    # connect_async + loop_start: the background thread keeps retrying until
+    # the broker is reachable, also when it is down at startup. (A plain
+    # connect() would fail once and never try again.)
+    logger.info("Connecting to MQTT broker %s:%s", host, port)
+    client.connect_async(host, port)
     client.loop_start()
     return client
